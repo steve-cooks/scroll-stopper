@@ -10,7 +10,6 @@ const PRIMARY_COLUMN_SELECTOR = "div[data-testid='primaryColumn']";
 const OVERLAY_ID = 'scroll-stopper-overlay';
 const DEFAULT_TWEET_LIMIT = 10;
 const EXTRA_TWEETS = 5;
-const RESET_WINDOW_MS = 4 * 60 * 60 * 1000;
 const OVERLAY_Z_INDEX = '99999';
 
 interface StorageState {
@@ -20,7 +19,23 @@ interface StorageState {
   bonusUsed: boolean;
 }
 
+interface Settings {
+  limit: number;
+  resetInterval: number;
+  forYouEnabled: boolean;
+  followingEnabled: boolean;
+  enabled: boolean;
+}
+
 const STORAGE_KEY = 'scrollStopperState';
+const SETTINGS_KEY = 'scrollStopperSettings';
+const DEFAULT_SETTINGS: Settings = {
+  limit: 10,
+  resetInterval: 4 * 60 * 60 * 1000,
+  forYouEnabled: true,
+  followingEnabled: true,
+  enabled: true,
+};
 let saveTimeoutId: number | null = null;
 
 const seenTweetsByTab: Record<TimelineTab, WeakSet<Element>> = {
@@ -36,6 +51,8 @@ let hasUsedExtraTweets = false;
 let resetStartTime = Date.now();
 let countdownIntervalId: number | null = null;
 let resizeListenersAttached = false;
+let RESET_WINDOW_MS = 4 * 60 * 60 * 1000;
+let settings: Settings = { ...DEFAULT_SETTINGS };
 
 function isOnHomeTimeline(): boolean {
   return HOME_PATHS.has(window.location.pathname);
@@ -80,6 +97,23 @@ function logCounts(): void {
   console.log(`For You: ${forYouCount} tweets | Following: ${followingCount} tweets`);
 }
 
+function isTabEnabled(tab: TimelineTab): boolean {
+  if (tab === 'forYou') {
+    return settings.forYouEnabled;
+  }
+
+  return settings.followingEnabled;
+}
+
+function applySettings(nextSettings?: Partial<Settings>): void {
+  settings = {
+    ...DEFAULT_SETTINGS,
+    ...nextSettings,
+  };
+  RESET_WINDOW_MS = settings.resetInterval;
+  currentLimit = settings.limit + (hasUsedExtraTweets ? EXTRA_TWEETS : 0);
+}
+
 function getTimeRemainingMs(): number {
   return Math.max(0, resetStartTime + RESET_WINDOW_MS - Date.now());
 }
@@ -94,7 +128,7 @@ function formatTimeRemaining(): string {
 
 function resetCountsForNewWindow(): void {
   resetStartTime = Date.now();
-  currentLimit = DEFAULT_TWEET_LIMIT;
+  currentLimit = settings.limit;
   hasUsedExtraTweets = false;
   forYouCount = 0;
   followingCount = 0;
@@ -126,10 +160,13 @@ function debouncedSaveState(): void {
 }
 
 async function loadState(): Promise<void> {
-  const result = await chrome.storage.local.get(STORAGE_KEY);
+  const result = await chrome.storage.local.get([STORAGE_KEY, SETTINGS_KEY]);
   const state = result[STORAGE_KEY] as StorageState | undefined;
+  applySettings(result[SETTINGS_KEY] as Partial<Settings> | undefined);
+
   if (!state) {
     resetStartTime = Date.now();
+    currentLimit = settings.limit;
     saveState();
     return;
   }
@@ -138,7 +175,7 @@ async function loadState(): Promise<void> {
     forYouCount = 0;
     followingCount = 0;
     hasUsedExtraTweets = false;
-    currentLimit = DEFAULT_TWEET_LIMIT;
+    currentLimit = settings.limit;
     saveState();
     return;
   }
@@ -146,9 +183,7 @@ async function loadState(): Promise<void> {
   followingCount = state.followingCount;
   resetStartTime = state.lastResetTimestamp;
   hasUsedExtraTweets = state.bonusUsed;
-  if (hasUsedExtraTweets) {
-    currentLimit = DEFAULT_TWEET_LIMIT + EXTRA_TWEETS;
-  }
+  currentLimit = settings.limit + (hasUsedExtraTweets ? EXTRA_TWEETS : 0);
 }
 
 function ensureResetWindowCurrent(): void {
@@ -159,12 +194,20 @@ function ensureResetWindowCurrent(): void {
   resetCountsForNewWindow();
 }
 
-function isLimitReached(): boolean {
-  return forYouCount >= currentLimit || followingCount >= currentLimit;
+function isLimitReached(tab: TimelineTab | null = activeTab): boolean {
+  if (!tab || !isTabEnabled(tab)) {
+    return false;
+  }
+
+  if (tab === 'forYou') {
+    return forYouCount >= currentLimit;
+  }
+
+  return followingCount >= currentLimit;
 }
 
 function shouldShowOverlay(): boolean {
-  return isOnHomeTimeline() && isLimitReached();
+  return isOnHomeTimeline() && settings.enabled && activeTab !== null && isLimitReached(activeTab);
 }
 
 function getPrimaryColumn(): HTMLElement | null {
@@ -227,7 +270,7 @@ function grantExtraTweets(): void {
   }
 
   hasUsedExtraTweets = true;
-  currentLimit += EXTRA_TWEETS;
+  currentLimit = settings.limit + EXTRA_TWEETS;
   syncOverlayState();
   saveState();
 }
@@ -263,7 +306,7 @@ function createOverlay(): HTMLDivElement {
     gap: '12px',
   });
 
-  title.textContent = "You've seen your 10 tweets. Time for a break. ☕";
+  title.textContent = `You've seen your ${settings.limit} tweets. Time for a break. ☕`;
   Object.assign(title.style, {
     fontSize: '28px',
     lineHeight: '36px',
@@ -386,6 +429,10 @@ function attachGlobalListeners(): void {
 }
 
 function countNewTweets(tab: TimelineTab): number {
+  if (!settings.enabled || !isTabEnabled(tab)) {
+    return 0;
+  }
+
   const seenTweets = seenTweetsByTab[tab];
   let newTweetCount = 0;
 
@@ -426,6 +473,37 @@ function handleTimelineUpdate(): void {
 
   syncOverlayState();
 }
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== 'local') {
+    return;
+  }
+
+  let shouldSync = false;
+
+  if (changes[SETTINGS_KEY]) {
+    applySettings(changes[SETTINGS_KEY].newValue as Partial<Settings> | undefined);
+    shouldSync = true;
+  }
+
+  if (changes[STORAGE_KEY]) {
+    const nextState = changes[STORAGE_KEY].newValue as StorageState | undefined;
+
+    if (nextState) {
+      forYouCount = nextState.forYouCount;
+      followingCount = nextState.followingCount;
+      resetStartTime = nextState.lastResetTimestamp;
+      hasUsedExtraTweets = nextState.bonusUsed;
+      currentLimit = settings.limit + (hasUsedExtraTweets ? EXTRA_TWEETS : 0);
+    }
+
+    shouldSync = true;
+  }
+
+  if (shouldSync) {
+    handleTimelineUpdate();
+  }
+});
 
 const observer = new MutationObserver(() => {
   handleTimelineUpdate();

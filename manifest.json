@@ -4,6 +4,9 @@
   "description": "Stop doomscrolling on X/Twitter",
   "version": "1.0.0",
   "permissions": ["storage"],
+  "action": {
+    "default_popup": "popup.html"
+  },
   "content_scripts": [
     {
       "matches": ["*://*.x.com/*", "*://*.twitter.com/*"],
