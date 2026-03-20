@@ -13,6 +13,16 @@ const EXTRA_TWEETS = 5;
 const RESET_WINDOW_MS = 4 * 60 * 60 * 1000;
 const OVERLAY_Z_INDEX = '99999';
 
+interface StorageState {
+  forYouCount: number;
+  followingCount: number;
+  lastResetTimestamp: number;
+  bonusUsed: boolean;
+}
+
+const STORAGE_KEY = 'scrollStopperState';
+let saveTimeoutId: number | null = null;
+
 const seenTweetsByTab: Record<TimelineTab, WeakSet<Element>> = {
   forYou: new WeakSet<Element>(),
   following: new WeakSet<Element>(),
@@ -92,6 +102,53 @@ function resetCountsForNewWindow(): void {
   seenTweetsByTab.following = new WeakSet<Element>();
   console.log('Scroll Stopper reset window started');
   logCounts();
+  saveState();
+}
+
+function saveState(): void {
+  const state: StorageState = {
+    forYouCount,
+    followingCount,
+    lastResetTimestamp: resetStartTime,
+    bonusUsed: hasUsedExtraTweets,
+  };
+  chrome.storage.local.set({ [STORAGE_KEY]: state });
+}
+
+function debouncedSaveState(): void {
+  if (saveTimeoutId !== null) {
+    return;
+  }
+  saveTimeoutId = window.setTimeout(() => {
+    saveTimeoutId = null;
+    saveState();
+  }, 1000);
+}
+
+async function loadState(): Promise<void> {
+  const result = await chrome.storage.local.get(STORAGE_KEY);
+  const state = result[STORAGE_KEY] as StorageState | undefined;
+  if (!state) {
+    resetStartTime = Date.now();
+    saveState();
+    return;
+  }
+  if (Date.now() - state.lastResetTimestamp > RESET_WINDOW_MS) {
+    resetStartTime = Date.now();
+    forYouCount = 0;
+    followingCount = 0;
+    hasUsedExtraTweets = false;
+    currentLimit = DEFAULT_TWEET_LIMIT;
+    saveState();
+    return;
+  }
+  forYouCount = state.forYouCount;
+  followingCount = state.followingCount;
+  resetStartTime = state.lastResetTimestamp;
+  hasUsedExtraTweets = state.bonusUsed;
+  if (hasUsedExtraTweets) {
+    currentLimit = DEFAULT_TWEET_LIMIT + EXTRA_TWEETS;
+  }
 }
 
 function ensureResetWindowCurrent(): void {
@@ -172,6 +229,7 @@ function grantExtraTweets(): void {
   hasUsedExtraTweets = true;
   currentLimit += EXTRA_TWEETS;
   syncOverlayState();
+  saveState();
 }
 
 function createOverlay(): HTMLDivElement {
@@ -341,6 +399,10 @@ function countNewTweets(tab: TimelineTab): number {
     newTweetCount += 1;
   }
 
+  if (newTweetCount > 0) {
+    debouncedSaveState();
+  }
+
   return newTweetCount;
 }
 
@@ -369,7 +431,8 @@ const observer = new MutationObserver(() => {
   handleTimelineUpdate();
 });
 
-function startObserver(): void {
+async function startObserver(): Promise<void> {
+  await loadState();
   attachGlobalListeners();
   handleTimelineUpdate();
 
