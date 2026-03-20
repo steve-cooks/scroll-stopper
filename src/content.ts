@@ -453,7 +453,11 @@ function countNewTweets(tab: TimelineTab): number {
 
       seenTweets.add(tweet);
 
-      if (tweet.querySelector('[data-testid="placementTracking"]')) {
+      // Real ads have a 'Promoted' label or specific ad indicator testid
+      const isAd = !!tweet.querySelector('[data-testid="tweet-promoted-indicator"]') ||
+                   !!tweet.querySelector('[data-testid="promotedIndicator"]') ||
+                   (tweet.textContent && /\bPromoted\b/.test(tweet.textContent));
+      if (isAd) {
         continue;
       }
 

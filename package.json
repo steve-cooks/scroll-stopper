@@ -7,6 +7,9 @@
     "package": "npm run build && cd dist && zip -r ../scroll-stopper.zip . && cd .."
   },
   "devDependencies": {
-    "esbuild": "latest"
+    "@anthropic-ai/sdk": "^0.80.0",
+    "@types/chrome": "^0.1.38",
+    "esbuild": "latest",
+    "typescript": "^5.9.3"
   }
 }
