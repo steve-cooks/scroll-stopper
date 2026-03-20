@@ -6,6 +6,12 @@ const HOME_PATHS = new Set(['/', '/home']);
 const TWEET_SELECTOR = "article[data-testid='tweet']";
 const ACTIVE_TAB_SELECTOR =
   '[data-testid="ScrollSnap-List"] [role="tab"][aria-selected="true"]';
+const PRIMARY_COLUMN_SELECTOR = "div[data-testid='primaryColumn']";
+const OVERLAY_ID = 'scroll-stopper-overlay';
+const DEFAULT_TWEET_LIMIT = 10;
+const EXTRA_TWEETS = 5;
+const RESET_WINDOW_MS = 4 * 60 * 60 * 1000;
+const OVERLAY_Z_INDEX = '99999';
 
 const seenTweetsByTab: Record<TimelineTab, WeakSet<Element>> = {
   forYou: new WeakSet<Element>(),
@@ -15,6 +21,11 @@ const seenTweetsByTab: Record<TimelineTab, WeakSet<Element>> = {
 let forYouCount = 0;
 let followingCount = 0;
 let activeTab: TimelineTab | null = null;
+let currentLimit = DEFAULT_TWEET_LIMIT;
+let hasUsedExtraTweets = false;
+let resetStartTime = Date.now();
+let countdownIntervalId: number | null = null;
+let resizeListenersAttached = false;
 
 function isOnHomeTimeline(): boolean {
   return HOME_PATHS.has(window.location.pathname);
@@ -59,6 +70,263 @@ function logCounts(): void {
   console.log(`For You: ${forYouCount} tweets | Following: ${followingCount} tweets`);
 }
 
+function getTimeRemainingMs(): number {
+  return Math.max(0, resetStartTime + RESET_WINDOW_MS - Date.now());
+}
+
+function formatTimeRemaining(): string {
+  const totalMinutes = Math.ceil(getTimeRemainingMs() / (60 * 1000));
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+
+  return `${hours} hours ${minutes} minutes`;
+}
+
+function resetCountsForNewWindow(): void {
+  resetStartTime = Date.now();
+  currentLimit = DEFAULT_TWEET_LIMIT;
+  hasUsedExtraTweets = false;
+  forYouCount = 0;
+  followingCount = 0;
+  seenTweetsByTab.forYou = new WeakSet<Element>();
+  seenTweetsByTab.following = new WeakSet<Element>();
+  console.log('Scroll Stopper reset window started');
+  logCounts();
+}
+
+function ensureResetWindowCurrent(): void {
+  if (getTimeRemainingMs() > 0) {
+    return;
+  }
+
+  resetCountsForNewWindow();
+}
+
+function isLimitReached(): boolean {
+  return forYouCount >= currentLimit || followingCount >= currentLimit;
+}
+
+function shouldShowOverlay(): boolean {
+  return isOnHomeTimeline() && isLimitReached();
+}
+
+function getPrimaryColumn(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(PRIMARY_COLUMN_SELECTOR);
+}
+
+function positionOverlay(): void {
+  const overlay = document.getElementById(OVERLAY_ID) as HTMLDivElement | null;
+  const primaryColumn = getPrimaryColumn();
+
+  if (!overlay || !primaryColumn || !shouldShowOverlay()) {
+    return;
+  }
+
+  const rect = primaryColumn.getBoundingClientRect();
+  overlay.style.top = `${rect.top}px`;
+  overlay.style.left = `${rect.left}px`;
+  overlay.style.width = `${rect.width}px`;
+  overlay.style.height = `${rect.height}px`;
+}
+
+function updateOverlayCountdown(): void {
+  const subtitle = document.getElementById(`${OVERLAY_ID}-subtitle`);
+
+  if (!subtitle) {
+    return;
+  }
+
+  subtitle.textContent = `Your feed resets in ${formatTimeRemaining()}`;
+}
+
+function stopCountdownInterval(): void {
+  if (countdownIntervalId === null) {
+    return;
+  }
+
+  window.clearInterval(countdownIntervalId);
+  countdownIntervalId = null;
+}
+
+function startCountdownInterval(): void {
+  if (countdownIntervalId !== null) {
+    return;
+  }
+
+  countdownIntervalId = window.setInterval(() => {
+    ensureResetWindowCurrent();
+    syncOverlayState();
+  }, 60 * 1000);
+}
+
+function removeOverlay(): void {
+  document.getElementById(OVERLAY_ID)?.remove();
+  stopCountdownInterval();
+}
+
+function grantExtraTweets(): void {
+  if (hasUsedExtraTweets) {
+    return;
+  }
+
+  hasUsedExtraTweets = true;
+  currentLimit += EXTRA_TWEETS;
+  syncOverlayState();
+}
+
+function createOverlay(): HTMLDivElement {
+  const overlay = document.createElement('div');
+  const content = document.createElement('div');
+  const title = document.createElement('div');
+  const subtitle = document.createElement('div');
+  const button = document.createElement('button');
+
+  overlay.id = OVERLAY_ID;
+  Object.assign(overlay.style, {
+    position: 'fixed',
+    zIndex: OVERLAY_Z_INDEX,
+    background: 'rgba(0, 0, 0, 0.85)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '24px',
+    boxSizing: 'border-box',
+  });
+
+  Object.assign(content.style, {
+    maxWidth: '420px',
+    textAlign: 'center',
+    color: 'rgb(231, 233, 234)',
+    fontFamily:
+      '"TwitterChirp", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: '12px',
+  });
+
+  title.textContent = "You've seen your 10 tweets. Time for a break. ☕";
+  Object.assign(title.style, {
+    fontSize: '28px',
+    lineHeight: '36px',
+    fontWeight: '700',
+  });
+
+  subtitle.id = `${OVERLAY_ID}-subtitle`;
+  Object.assign(subtitle.style, {
+    fontSize: '15px',
+    lineHeight: '20px',
+    color: 'rgb(113, 118, 123)',
+  });
+
+  button.type = 'button';
+  button.textContent = 'I need 5 more';
+  Object.assign(button.style, {
+    background: 'rgba(239, 243, 244, 0.08)',
+    color: 'rgb(231, 233, 234)',
+    border: '1px solid rgba(255, 255, 255, 0.12)',
+    borderRadius: '9999px',
+    padding: '10px 18px',
+    fontSize: '14px',
+    fontWeight: '600',
+    cursor: 'pointer',
+    outline: 'none',
+  });
+  button.addEventListener('click', grantExtraTweets);
+
+  content.append(title, subtitle);
+
+  if (!hasUsedExtraTweets) {
+    content.append(button);
+  }
+
+  overlay.append(content);
+  updateOverlayCountdown();
+
+  return overlay;
+}
+
+function syncOverlayState(): void {
+  ensureResetWindowCurrent();
+
+  if (!shouldShowOverlay()) {
+    removeOverlay();
+    return;
+  }
+
+  const primaryColumn = getPrimaryColumn();
+
+  if (!primaryColumn) {
+    removeOverlay();
+    return;
+  }
+
+  let overlay = document.getElementById(OVERLAY_ID) as HTMLDivElement | null;
+
+  if (!overlay) {
+    overlay = createOverlay();
+    document.body.appendChild(overlay);
+  }
+
+  const button = overlay.querySelector('button');
+
+  if (button) {
+    button.style.display = hasUsedExtraTweets ? 'none' : 'inline-flex';
+  }
+
+  updateOverlayCountdown();
+  positionOverlay();
+  startCountdownInterval();
+}
+
+function preventFeedInteraction(event: Event): void {
+  if (!shouldShowOverlay()) {
+    return;
+  }
+
+  const primaryColumn = getPrimaryColumn();
+
+  if (!primaryColumn || !primaryColumn.contains(event.target as Node)) {
+    return;
+  }
+
+  if (event.type === 'keydown') {
+    const keyboardEvent = event as KeyboardEvent;
+    const blockedKeys = new Set([
+      'ArrowDown',
+      'ArrowUp',
+      'PageDown',
+      'PageUp',
+      'Home',
+      'End',
+      ' ',
+    ]);
+
+    if (!blockedKeys.has(keyboardEvent.key)) {
+      return;
+    }
+  }
+
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function attachGlobalListeners(): void {
+  if (resizeListenersAttached) {
+    return;
+  }
+
+  document.addEventListener('wheel', preventFeedInteraction, { passive: false, capture: true });
+  document.addEventListener('touchmove', preventFeedInteraction, {
+    passive: false,
+    capture: true,
+  });
+  document.addEventListener('keydown', preventFeedInteraction, { capture: true });
+  window.addEventListener('resize', positionOverlay);
+  window.addEventListener('scroll', positionOverlay, true);
+  resizeListenersAttached = true;
+}
+
 function countNewTweets(tab: TimelineTab): number {
   const seenTweets = seenTweetsByTab[tab];
   let newTweetCount = 0;
@@ -77,12 +345,14 @@ function countNewTweets(tab: TimelineTab): number {
 }
 
 function handleTimelineUpdate(): void {
+  ensureResetWindowCurrent();
   const nextActiveTab = getActiveTimelineTab();
   const tabChanged = nextActiveTab !== activeTab;
 
   activeTab = nextActiveTab;
 
   if (!activeTab) {
+    removeOverlay();
     return;
   }
 
@@ -91,6 +361,8 @@ function handleTimelineUpdate(): void {
   if (tabChanged || newTweetCount > 0) {
     logCounts();
   }
+
+  syncOverlayState();
 }
 
 const observer = new MutationObserver(() => {
@@ -98,6 +370,7 @@ const observer = new MutationObserver(() => {
 });
 
 function startObserver(): void {
+  attachGlobalListeners();
   handleTimelineUpdate();
 
   observer.observe(document.body, {
