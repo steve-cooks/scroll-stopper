@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "build": "node build.js"
+    "build": "node build.js",
+    "package": "npm run build && cd dist && zip -r ../scroll-stopper.zip . && cd .."
   },
   "devDependencies": {
     "esbuild": "latest"
