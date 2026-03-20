@@ -292,6 +292,8 @@ function createOverlay(): HTMLDivElement {
     justifyContent: 'center',
     padding: '24px',
     boxSizing: 'border-box',
+    opacity: '0',
+    transition: 'opacity 300ms ease',
   });
 
   Object.assign(content.style, {
@@ -367,6 +369,11 @@ function syncOverlayState(): void {
   if (!overlay) {
     overlay = createOverlay();
     document.body.appendChild(overlay);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        overlay.style.opacity = '1';
+      });
+    });
   }
 
   const button = overlay.querySelector('button');
@@ -429,21 +436,33 @@ function attachGlobalListeners(): void {
 }
 
 function countNewTweets(tab: TimelineTab): number {
-  if (!settings.enabled || !isTabEnabled(tab)) {
+  if (!settings.enabled || !isTabEnabled(tab) || !isOnHomeTimeline()) {
     return 0;
   }
 
   const seenTweets = seenTweetsByTab[tab];
   let newTweetCount = 0;
 
-  for (const tweet of document.querySelectorAll(TWEET_SELECTOR)) {
-    if (seenTweets.has(tweet)) {
-      continue;
-    }
+  try {
+    const tweets = document.querySelectorAll(TWEET_SELECTOR);
 
-    seenTweets.add(tweet);
-    incrementTabCount(tab);
-    newTweetCount += 1;
+    for (const tweet of tweets) {
+      if (seenTweets.has(tweet)) {
+        continue;
+      }
+
+      seenTweets.add(tweet);
+
+      if (tweet.querySelector('[data-testid="placementTracking"]')) {
+        continue;
+      }
+
+      incrementTabCount(tab);
+      newTweetCount += 1;
+    }
+  } catch (error) {
+    console.error('Scroll Stopper failed to count tweets', error);
+    return 0;
   }
 
   if (newTweetCount > 0) {
@@ -454,24 +473,28 @@ function countNewTweets(tab: TimelineTab): number {
 }
 
 function handleTimelineUpdate(): void {
-  ensureResetWindowCurrent();
-  const nextActiveTab = getActiveTimelineTab();
-  const tabChanged = nextActiveTab !== activeTab;
+  try {
+    ensureResetWindowCurrent();
+    const nextActiveTab = getActiveTimelineTab();
+    const tabChanged = nextActiveTab !== activeTab;
 
-  activeTab = nextActiveTab;
+    activeTab = nextActiveTab;
 
-  if (!activeTab) {
-    removeOverlay();
-    return;
+    if (!activeTab) {
+      removeOverlay();
+      return;
+    }
+
+    const newTweetCount = countNewTweets(activeTab);
+
+    if (tabChanged || newTweetCount > 0) {
+      logCounts();
+    }
+
+    syncOverlayState();
+  } catch (error) {
+    console.error('Scroll Stopper timeline update failed', error);
   }
-
-  const newTweetCount = countNewTweets(activeTab);
-
-  if (tabChanged || newTweetCount > 0) {
-    logCounts();
-  }
-
-  syncOverlayState();
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -506,7 +529,11 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 const observer = new MutationObserver(() => {
-  handleTimelineUpdate();
+  try {
+    handleTimelineUpdate();
+  } catch (error) {
+    console.error('Scroll Stopper observer callback failed', error);
+  }
 });
 
 async function startObserver(): Promise<void> {
